@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boundedSearchSignal, domainSearchRank, isCurrentDomainSearch, isSuggestionCheckFailed, isVerifiedAvailable, shouldStartDomainSearch } from "./domain-search-state.ts";
+import { boundedSearchSignal, domainSearchRank, isCurrentDomainSearch, isSuggestionCheckFailed, isVerifiedAvailable, prepareDomainSearchInput, shouldStartDomainSearch } from "./domain-search-state.ts";
+
+test("rejects malformed domain input before availability requests start", () => {
+  assert.equal(prepareDomainSearchInput("abc..com").error, "INVALID_DOMAIN");
+  assert.equal(prepareDomainSearchInput("-bad.com").error, "INVALID_DOMAIN");
+});
+
+test("preserves URL hostname extraction and returns catalogue extension candidates", () => {
+  assert.deepEqual(prepareDomainSearchInput("https://example.com/path"), {
+    cleaned: "example.com",
+    extensionCandidates: ["com"],
+    error: "",
+  });
+  assert.deepEqual(prepareDomainSearchInput("shop.example.co.in").extensionCandidates, ["example.co.in", "co.in", "in"]);
+});
 
 test("same submitted query cannot restart while pending", () => {
   assert.equal(shouldStartDomainSearch("example", true, "example"), false);

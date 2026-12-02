@@ -25,7 +25,7 @@ import { Label } from "@/components/ui/label";
 import { useConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { createIdempotencyKey, domainApi, domainNdjsonStream, DomainApiError, formatDomainAmount, formatDomainDate } from "@/lib/domain-api";
 import { useDomainResource } from "@/lib/domain-resource";
-import { boundedSearchSignal, domainSearchRank, isCurrentDomainSearch, isSuggestionCheckFailed, isVerifiedAvailable, shouldStartDomainSearch } from "@/lib/domain-search-state";
+import { boundedSearchSignal, domainSearchRank, isCurrentDomainSearch, isSuggestionCheckFailed, isVerifiedAvailable, prepareDomainSearchInput, shouldStartDomainSearch } from "@/lib/domain-search-state";
 
 type PageResult<T> = { items: T[]; total: number; page: number; limit: number; pages: number };
 type DomainAsset = {
@@ -643,7 +643,57 @@ export function SearchAndBuy({ token }: { token: string }) {
     }
   };
 
-  const searchDomain = (event: FormEvent) => { event.preventDefault(); void runSearch(searchQuery); };
+  const stopSearchWithToast = (title: string, message: string) => {
+    activeSearch.current?.controller.abort();
+    activeSearch.current = null;
+    latestSearchId.current += 1;
+    setSearching(false);
+    setSubmittedQuery("");
+    setSuggestions([]);
+    setResult(null);
+    setQuote(null);
+    setOrder(null);
+    setAlternativeDomain("");
+    setHasMoreSuggestions(false);
+    setNextSuggestionOffset(0);
+    setLoadingMoreSuggestions(false);
+    setSearchError("");
+    setError("");
+    setPurchaseToast({ title, message });
+  };
+
+  const searchDomain = async (event: FormEvent) => {
+    event.preventDefault();
+    setPurchaseToast(null);
+    const prepared = prepareDomainSearchInput(searchQuery);
+    if (prepared.error === "INVALID_DOMAIN") {
+      stopSearchWithToast("Invalid domain name", "Please enter a valid domain name.");
+      return;
+    }
+
+    if (prepared.extensionCandidates.length) {
+      let supported = false;
+      let catalogueAvailable = true;
+      for (const extension of prepared.extensionCandidates) {
+        try {
+          await domainApi(token, `/v1/domain/catalogue/${encodeURIComponent(extension)}`);
+          supported = true;
+          break;
+        } catch (cause) {
+          if (!(cause instanceof DomainApiError && cause.status === 404 && cause.code === "TLD_NOT_FOUND")) {
+            catalogueAvailable = false;
+            break;
+          }
+        }
+      }
+      if (catalogueAvailable && !supported) {
+        stopSearchWithToast("Unsupported domain extension", "This domain extension is not supported.");
+        return;
+      }
+    }
+
+    void runSearch(searchQuery);
+  };
 
   const loadMore = async () => {
     const active = activeSearch.current;
