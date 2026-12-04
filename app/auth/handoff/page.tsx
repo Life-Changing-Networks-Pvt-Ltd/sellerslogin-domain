@@ -26,8 +26,9 @@ export default function AuthHandoffPage() {
       }
 
       writeDomainSession({ token, user });
+      const destination = new URLSearchParams(window.location.search).get("next");
       window.history.replaceState(null, "", "/auth/handoff");
-      router.replace("/");
+      router.replace(destination === "/search" ? "/search" : "/");
     }, 0);
 
     return () => window.clearTimeout(finishHandoff);
