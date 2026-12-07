@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { readDomainSession, writeDomainSession } from "@/lib/domain-session";
+import { writeDashboardReturnOrigin } from "@/lib/dashboard-return";
 
 const apiBase = String(process.env.NEXT_PUBLIC_API_URL || "http://localhost:8081/api").replace(/\/$/, "");
 
@@ -20,6 +21,8 @@ export default function LoginPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const returnOrigin = new URLSearchParams(window.location.search).get("returnOrigin") || "";
+    writeDashboardReturnOrigin(returnOrigin);
     if (readDomainSession()) router.replace("/");
   }, [router]);
 

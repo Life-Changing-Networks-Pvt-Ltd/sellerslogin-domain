@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Globe2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { writeDomainSession } from "@/lib/domain-session";
+import { writeDashboardReturnOrigin } from "@/lib/dashboard-return";
 
 export default function AuthHandoffPage() {
   const router = useRouter();
@@ -25,8 +26,10 @@ export default function AuthHandoffPage() {
         user = {};
       }
 
+      const query = new URLSearchParams(window.location.search);
+      writeDashboardReturnOrigin(query.get("returnOrigin") || "");
       writeDomainSession({ token, user });
-      const destination = new URLSearchParams(window.location.search).get("next");
+      const destination = query.get("next");
       window.history.replaceState(null, "", "/auth/handoff");
       router.replace(destination === "/search" ? "/search" : "/");
     }, 0);
