@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   getDashboardCreditsUrl,
+  getDashboardSource,
   normalizeOrigin,
   resolveDashboardReturnOrigin,
 } from "./dashboard-return.ts";
@@ -61,6 +62,24 @@ test("builds the credits URL from the selected trusted dashboard", () => {
       getDashboardCreditsUrl("https://demo.sellerslogin.com"),
       "https://demo.sellerslogin.com/credits",
     );
+  } finally {
+    if (previousAllowed === undefined) delete process.env.NEXT_PUBLIC_ALLOWED_DASHBOARD_ORIGINS;
+    else process.env.NEXT_PUBLIC_ALLOWED_DASHBOARD_ORIGINS = previousAllowed;
+    if (previousFallback === undefined) delete process.env.NEXT_PUBLIC_ADMIN_URL;
+    else process.env.NEXT_PUBLIC_ADMIN_URL = previousFallback;
+  }
+});
+
+test("maps trusted origins to a purchase source and defaults direct access to admin", () => {
+  const previousAllowed = process.env.NEXT_PUBLIC_ALLOWED_DASHBOARD_ORIGINS;
+  const previousFallback = process.env.NEXT_PUBLIC_ADMIN_URL;
+  process.env.NEXT_PUBLIC_ALLOWED_DASHBOARD_ORIGINS = Array.from(allowedOrigins).join(",");
+  process.env.NEXT_PUBLIC_ADMIN_URL = fallbackOrigin;
+
+  try {
+    assert.equal(getDashboardSource("https://demo.sellerslogin.com"), "DEMO");
+    assert.equal(getDashboardSource("https://admin.sellerslogin.com"), "ADMIN");
+    assert.equal(getDashboardSource("https://untrusted.example"), "ADMIN");
   } finally {
     if (previousAllowed === undefined) delete process.env.NEXT_PUBLIC_ALLOWED_DASHBOARD_ORIGINS;
     else process.env.NEXT_PUBLIC_ALLOWED_DASHBOARD_ORIGINS = previousAllowed;

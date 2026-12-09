@@ -20,6 +20,8 @@ const friendlyErrorByCode: Record<string, string> = {
   INSUFFICIENT_DOMAIN_CREDITS: "You do not have enough credits for this action. Add credits and try again.",
   DOMAIN_NOT_FOUND: "This domain is not available in your account.",
   DOMAIN_CONTACT_NOT_FOUND: "This contact is not linked to the selected domain.",
+  DOMAIN_CONTACT_CHANGE_PENDING: "A contact update is already awaiting approval. Approve, cancel or wait for it to expire.",
+  DOMAIN_CONTACT_APPROVAL_EXPIRED: "This approval link is invalid, expired or has already been used.",
   DOMAIN_PRIVACY_UNAVAILABLE: "Contact privacy is not supported for this domain extension.",
   DOMAIN_PRIVACY_SUPPORT_UNKNOWN: "Contact privacy availability could not be verified. Please try again later.",
   DOMAIN_NOTIFICATION_NOT_FOUND: "This notification is no longer available.",
@@ -73,6 +75,26 @@ export async function domainApi<T>(
       : "This SellersLogin domain request could not be completed. Please try again.";
     throw new DomainApiError(
       sellersLoginErrorMessage(payload?.message || payload?.error, fallback, String(payload?.code || "")),
+      response.status,
+      payload?.code,
+    );
+  }
+  return payload.data as T;
+}
+
+export async function publicDomainApi<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  let response: Response;
+  try {
+    response = await fetch(`${domainApiBase}${path}`, { ...init, headers, cache: "no-store" });
+  } catch {
+    throw new DomainApiError("The domain service is temporarily unavailable. Please try again shortly.", 0, "DOMAIN_SERVICE_UNREACHABLE");
+  }
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.success) {
+    throw new DomainApiError(
+      sellersLoginErrorMessage(payload?.message || payload?.error, "This contact update could not be completed.", String(payload?.code || "")),
       response.status,
       payload?.code,
     );

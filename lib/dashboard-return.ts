@@ -1,5 +1,7 @@
 const DASHBOARD_RETURN_ORIGIN_KEY = "sellerslogin-domain-return-origin";
 
+export type DashboardSource = "ADMIN" | "DEMO";
+
 const normalizeOrigin = (value = "") => {
   try {
     const url = new URL(String(value || "").trim());
@@ -49,6 +51,13 @@ export const readDashboardReturnOrigin = () => {
   if (typeof window === "undefined") return getDashboardFallbackOrigin();
   const stored = window.sessionStorage.getItem(DASHBOARD_RETURN_ORIGIN_KEY) || "";
   return resolveDashboardReturnOrigin(stored);
+};
+
+export const getDashboardSource = (origin = readDashboardReturnOrigin()): DashboardSource => {
+  const normalized = resolveDashboardReturnOrigin(origin);
+  return new URL(normalized).hostname.toLowerCase() === "demo.sellerslogin.com"
+    ? "DEMO"
+    : "ADMIN";
 };
 
 export const getDashboardCreditsUrl = (origin: string) =>
