@@ -176,10 +176,191 @@ const renewalStage = (item: RenewalItem) => ({ ACTIVE: "Active", DUE_SOON: `${Ma
 
 export function OptimizedTransfers({ token }: { token: string }) {
   const requestConfirmation = useConfirmationDialog();
-  const [domainName, setDomainName] = useState(""); const [authCode, setAuthCode] = useState(""); const [period, setPeriod] = useState(1); const [quote, setQuote] = useState<Quote | null>(null); const [pending, setPending] = useState(false); const [error, setError] = useState(""); const [message, setMessage] = useState(""); const [page, setPage] = useState(1);
+  const [domainName, setDomainName] = useState("");
+  const [authCode, setAuthCode] = useState("");
+  const [period, setPeriod] = useState(1);
+  const [quote, setQuote] = useState<(Quote & { transfer: { prechecked: boolean } }) | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [page, setPage] = useState(1);
   const history = useDomainResource<PageResult<Order>>(token, `/v1/domain/orders?page=${page}&limit=20&operation=TRANSFER`, 15_000);
-  const check = async (event: FormEvent) => { event.preventDefault(); setPending(true); setError(""); setQuote(null); try { setQuote(await domainApi<Quote>(token, "/v1/domain/quotes/transfer", { method: "POST", body: JSON.stringify({ domainName, authCode, period }) })); } catch (cause) { setError(cause instanceof Error ? cause.message : "This domain could not be checked for transfer."); } finally { setPending(false); } };
-  const transfer = async () => { if (!quote || !await requestConfirmation({ title: "Start this domain transfer?", description: `Start the transfer of ${quote.domainName}?`, confirmLabel: "Start Transfer" })) return; setPending(true); setError(""); try { await domainApi(token, "/v1/domain/purchases/transfer", { method: "POST", headers: { "Idempotency-Key": createIdempotencyKey("domain-transfer") }, body: JSON.stringify({ quoteId: quote.quoteId, authCode }) }); setMessage("Your transfer request was started. Updates will appear in the history below."); setQuote(null); setDomainName(""); setAuthCode(""); clearDomainResource("/orders"); history.reload(); } catch (cause) { setError(cause instanceof Error ? cause.message : "The transfer could not be started."); } finally { setPending(false); } };
-  const refreshStatus = async (name: string) => { setPending(true); setError(""); try { await domainApi(token, `/v1/domain/domains/${encodeURIComponent(name)}/transfer/status`, { method: "POST" }); setMessage("The latest transfer status has been loaded."); history.reload(); } catch (cause) { setError(cause instanceof Error ? cause.message : "The latest transfer status could not be loaded."); } finally { setPending(false); } };
-  return <div className="space-y-6"><VendorPageHeading title="Domain Transfers" description="Move an existing domain into SellersLogin and follow its progress from one place." />{error && <VendorError message={error} />}{message && <VendorSuccess message={message} />}<Card><CardHeader><CardTitle>Start a transfer</CardTitle><CardDescription>First unlock the domain at its current service and request its transfer code.</CardDescription></CardHeader><CardContent><form className="grid gap-4 sm:grid-cols-3" onSubmit={check}><div className="sm:col-span-2"><Label htmlFor="move-domain">Domain name</Label><Input id="move-domain" className="mt-2" value={domainName} onChange={(event) => setDomainName(event.target.value)} placeholder="example.com" required /></div><div><Label htmlFor="move-period">Transfer period</Label><select id="move-period" className="mt-2 h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={period} onChange={(event) => setPeriod(Number(event.target.value))}>{Array.from({ length: 10 }, (_, index) => index + 1).map((value) => <option key={value} value={value}>{value} {value === 1 ? "year" : "years"}</option>)}</select></div><div className="sm:col-span-3"><Label htmlFor="move-code">Transfer code</Label><Input id="move-code" className="mt-2" type="password" value={authCode} onChange={(event) => setAuthCode(event.target.value)} placeholder="Enter the code from your current domain service" /><p className="mt-1 text-xs text-muted-foreground">Some domain endings do not require a transfer code.</p></div><Button className="sm:col-span-3" disabled={pending}>{pending ? <LoaderCircle className="animate-spin" /> : null}Check Transfer and Price</Button></form></CardContent></Card>{quote && <Card><CardHeader><CardTitle>Transfer price</CardTitle><CardDescription>Review the amount before starting the transfer.</CardDescription></CardHeader><CardContent className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><p className="text-2xl font-semibold">{formatDomainAmount(quote.pricing.customerAmount, quote.pricing.customerCurrency)}</p><p className="text-xs text-muted-foreground">Price available until {formatDomainDate(quote.expiresAt)}</p></div><Button disabled={pending} onClick={transfer}>Confirm Transfer</Button></CardContent></Card>}<Card><CardHeader><CardTitle>Transfer history</CardTitle><CardDescription>Pending and completed transfer requests remain available after you leave this page.</CardDescription></CardHeader><CardContent className="space-y-4">{history.loading ? <VendorLoading /> : history.error ? <VendorError message={history.error} retry={history.reload} /> : history.data?.items.length ? <>{history.data.items.map((item) => <div key={item.orderId} className="flex flex-col justify-between gap-3 rounded-lg border p-4 sm:flex-row sm:items-center"><div><p className="font-medium">{item.domainName}</p><p className="text-sm text-muted-foreground">{formatDomainDate(item.createdAt)} · {orderStatus(item.status)}</p></div>{item.status !== "COMPLETED" && item.status !== "FAILED" && <Button type="button" variant="outline" disabled={pending} onClick={() => refreshStatus(item.domainName)}>Check Latest Status</Button>}</div>)}<Pagination page={history.data.page} pages={history.data.pages} total={history.data.total} onPage={setPage} /></> : <p className="py-8 text-center text-sm text-muted-foreground">No transfer requests have been started yet.</p>}</CardContent></Card></div>;
+  const domain = domainName.trim();
+  const [requirements, setRequirements] = useState<{ domain: string; requiresAuthCode?: boolean; error?: string } | null>(null);
+  const [requirementsVersion, setRequirementsVersion] = useState(0);
+  const canLookUp = /^[^\s./]+(?:\.[^\s./]+)+\.?$/u.test(domain);
+  const currentRequirements = requirements?.domain === domain ? requirements : null;
+
+  useEffect(() => {
+    if (!canLookUp) return;
+    const abort = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await domainApi<{ requiresAuthCode: boolean }>(
+          token,
+          `/v1/domain/domains/${encodeURIComponent(domain)}/transfer/requirements`,
+          { signal: abort.signal },
+        );
+        if (!abort.signal.aborted) setRequirements({ domain, requiresAuthCode: result.requiresAuthCode });
+      } catch (cause) {
+        if (!abort.signal.aborted) setRequirements({
+          domain,
+          error: cause instanceof Error ? cause.message : "Transfer requirements could not be loaded.",
+        });
+      }
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [canLookUp, domain, requirementsVersion, token]);
+
+  const resetQuote = () => {
+    setQuote(null);
+    setError("");
+    setMessage("");
+  };
+  const requiresCode = currentRequirements?.requiresAuthCode;
+  const check = async (event: FormEvent) => {
+    event.preventDefault();
+    if (pending || typeof requiresCode !== "boolean" || (requiresCode && !authCode.trim())) return;
+    setPending(true);
+    resetQuote();
+    try {
+      const result = await domainApi<Quote & { transfer: { prechecked: boolean } }>(token, "/v1/domain/quotes/transfer", {
+        method: "POST",
+        body: JSON.stringify({ domainName: domain, authCode: requiresCode ? authCode : "", period }),
+      });
+      setQuote(result);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "This domain could not be checked for transfer.");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const transfer = async () => {
+    if (!quote || pending) return;
+    setPending(true);
+    setError("");
+    try {
+      const confirmed = await requestConfirmation({
+        title: "Start this domain transfer?",
+        description: `Start the transfer of ${quote.domainName}?`,
+        confirmLabel: "Start Transfer",
+      });
+      if (!confirmed) return;
+      await domainApi(token, "/v1/domain/purchases/transfer", {
+        method: "POST",
+        headers: { "Idempotency-Key": createIdempotencyKey("domain-transfer") },
+        body: JSON.stringify({ quoteId: quote.quoteId, authCode: requiresCode ? authCode : "" }),
+      });
+      setMessage("Your transfer request was started. Updates will appear in the history below.");
+      setQuote(null);
+      setDomainName("");
+      setAuthCode("");
+      setRequirements(null);
+      clearDomainResource("/orders");
+      history.reload();
+    } catch (cause) {
+      if (cause instanceof DomainApiError && [
+        "DOMAIN_TRANSFER_CODE_INVALID", "DOMAIN_TRANSFER_QUOTE_RECHECK_REQUIRED", "DOMAIN_QUOTE_EXPIRED",
+      ].includes(cause.code)) setQuote(null);
+      setError(cause instanceof Error ? cause.message : "The transfer could not be started.");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const refreshStatus = async (name: string) => {
+    setPending(true);
+    setError("");
+    try {
+      await domainApi(token, `/v1/domain/domains/${encodeURIComponent(name)}/transfer/status`, { method: "POST" });
+      setMessage("The latest transfer status has been loaded.");
+      history.reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The latest transfer status could not be loaded.");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <VendorPageHeading title="Domain Transfers" description="Move an existing domain into SellersLogin and follow its progress from one place." />
+      {error && <VendorError message={error} />}
+      {message && <VendorSuccess message={message} />}
+      <Card>
+        <CardHeader>
+          <CardTitle>Start a transfer</CardTitle>
+          <CardDescription>First unlock the domain at its current registrar.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form className="grid gap-4 sm:grid-cols-3" onSubmit={check}>
+            <div className="sm:col-span-2">
+              <Label htmlFor="move-domain">Domain name</Label>
+              <Input id="move-domain" className="mt-2" value={domainName} placeholder="example.com" required disabled={pending}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value.trim() !== domain) setRequirements(null);
+                  setDomainName(value);
+                  setAuthCode("");
+                  resetQuote();
+                }} />
+            </div>
+            <div>
+              <Label htmlFor="move-period">Transfer period</Label>
+              <select id="move-period" className="mt-2 h-9 w-full rounded-md border bg-transparent px-3 text-sm" value={period} disabled={pending}
+                onChange={(event) => { setPeriod(Number(event.target.value)); resetQuote(); }}>
+                {Array.from({ length: 10 }, (_, index) => index + 1).map((value) => (
+                  <option key={value} value={value}>{value} {value === 1 ? "year" : "years"}</option>
+                ))}
+              </select>
+            </div>
+            {canLookUp && !currentRequirements && <p role="status" className="text-sm text-muted-foreground sm:col-span-3">Checking transfer requirements…</p>}
+            {currentRequirements?.error && (
+              <div className="sm:col-span-3">
+                <VendorError message={currentRequirements.error} retry={() => {
+                  setRequirements(null);
+                  setRequirementsVersion((value) => value + 1);
+                }} />
+              </div>
+            )}
+            {requiresCode === true && (
+              <div className="sm:col-span-3">
+                <Label htmlFor="move-code">Transfer code</Label>
+                <Input id="move-code" className="mt-2" type="password" autoComplete="off" value={authCode}
+                  required maxLength={512} disabled={pending} placeholder="Enter the code from your current registrar"
+                  onChange={(event) => { setAuthCode(event.target.value); resetQuote(); }} />
+              </div>
+            )}
+            <Button className="sm:col-span-3" disabled={pending || typeof requiresCode !== "boolean" || (requiresCode && !authCode.trim())}>
+              {pending && <LoaderCircle className="animate-spin" />}Check Transfer and Price
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+      {quote && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Transfer price</CardTitle>
+            <CardDescription>
+              {quote.transfer.prechecked === false
+                ? "Transfer eligibility will be checked when you submit the transfer."
+                : "Review the amount before starting the transfer."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div>
+              <p className="text-2xl font-semibold">{formatDomainAmount(quote.pricing.customerAmount, quote.pricing.customerCurrency)}</p>
+              <p className="text-xs text-muted-foreground">Price available until {formatDomainDate(quote.expiresAt)}</p>
+            </div>
+            <Button disabled={pending} onClick={transfer}>Confirm Transfer</Button>
+          </CardContent>
+        </Card>
+      )}
+      <Card><CardHeader><CardTitle>Transfer history</CardTitle><CardDescription>Pending and completed transfer requests remain available after you leave this page.</CardDescription></CardHeader><CardContent className="space-y-4">{history.loading ? <VendorLoading /> : history.error ? <VendorError message={history.error} retry={history.reload} /> : history.data?.items.length ? <>{history.data.items.map((item) => <div key={item.orderId} className="flex flex-col justify-between gap-3 rounded-lg border p-4 sm:flex-row sm:items-center"><div><p className="font-medium">{item.domainName}</p><p className="text-sm text-muted-foreground">{formatDomainDate(item.createdAt)} · {orderStatus(item.status)}</p></div>{item.status !== "COMPLETED" && item.status !== "FAILED" && <Button type="button" variant="outline" disabled={pending} onClick={() => refreshStatus(item.domainName)}>Check Latest Status</Button>}</div>)}<Pagination page={history.data.page} pages={history.data.pages} total={history.data.total} onPage={setPage} /></> : <p className="py-8 text-center text-sm text-muted-foreground">No transfer requests have been started yet.</p>}</CardContent></Card>
+    </div>
+  );
 }
