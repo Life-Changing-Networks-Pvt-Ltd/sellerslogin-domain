@@ -22,6 +22,11 @@ const friendlyErrorByCode: Record<string, string> = {
   DOMAIN_CONTACT_NOT_FOUND: "This contact is not linked to the selected domain.",
   DOMAIN_CONTACT_CHANGE_PENDING: "A contact update is already awaiting approval. Approve, cancel or wait for it to expire.",
   DOMAIN_CONTACT_APPROVAL_EXPIRED: "This approval link is invalid, expired or has already been used.",
+  DOMAIN_CONTACT_CHANGE_EMPTY: "Change at least one contact detail before requesting an update.",
+  DOMAIN_CONTACT_EMAIL_UNAVAILABLE: "There is no existing contact email for approval. Please contact support.",
+  DOMAIN_CONTACT_CHANGE_NOT_FOUND: "No pending contact update was found.",
+  DOMAIN_CONTACT_CHANGE_RESEND_LIMIT: "The resend limit has been reached. Please try again later.",
+  DOMAIN_CONTACT_CHANGE_STALE: "The existing contact has changed. Start a new update request.",
   DOMAIN_PRIVACY_UNAVAILABLE: "Contact privacy is not supported for this domain extension.",
   DOMAIN_PRIVACY_SUPPORT_UNKNOWN: "Contact privacy availability could not be verified. Please try again later.",
   DOMAIN_NOTIFICATION_NOT_FOUND: "This notification is no longer available.",
@@ -38,6 +43,12 @@ export const sellersLoginErrorMessage = (value: unknown, fallback: string, code 
   if (message.length > 220) return fallback;
   return message;
 };
+
+export function contactActionErrorMessage(cause: unknown, fallback: string, validationMessage = fallback) {
+  if (!(cause instanceof DomainApiError)) return fallback;
+  if (cause.code === "DOMAIN_VALIDATION_ERROR") return validationMessage;
+  return sellersLoginErrorMessage(undefined, fallback, cause.code);
+}
 
 export async function domainApi<T>(
   token: string,

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, LoaderCircle, ShieldCheck, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { publicDomainApi } from "@/lib/domain-api";
+import { contactActionErrorMessage, publicDomainApi } from "@/lib/domain-api";
 
 type ApprovalResult = { domainName: string; status: string; completedAt?: string | null };
 
@@ -38,7 +38,7 @@ export default function ContactUpdateConfirmationPage() {
       setResult(value);
       setToken("");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "This contact update could not be approved.");
+      setError(contactActionErrorMessage(cause, "This contact update could not be approved. Please try again.", "This approval link is invalid. Request a new link from the Contacts page."));
     } finally {
       setPending(false);
     }
