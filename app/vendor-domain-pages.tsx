@@ -69,7 +69,7 @@ type SearchResult = {
   discountedPrice?: number | null;
   renewalPricing?: { customerAmount: number | null; customerCurrency: string | null } | null;
   renewalPricingStatus?: "NOT_APPLICABLE" | "NOT_LOADED" | "LOADING" | "READY" | "UNKNOWN";
-  promotion?: { campaignId: string; name: string; firstYearPrice: number; additionalYearPrice: number; requiredYears: number; bundleSubtotal: number; currency: string } | null;
+  promotion?: { campaignId: string; name: string; firstYearPrice: number; additionalYearPrice: number; requiredYears: number; bundleSubtotal: number; currency: string; pricingMode?: "AUTOMATIC" } | null;
   metrics?: { upstreamCallCount?: number; cacheHit?: boolean; totalMs?: number };
 };
 type CatalogueAttribute = {
@@ -101,7 +101,7 @@ type Quote = {
   operation?: "RENEW" | "RESTORE";
   period: number;
   expiresAt: string;
-  pricing: { customerAmount: number; customerCurrency: string; regularAmount?: number; discountAmount?: number; taxCollectionMode?: string; campaign?: { name: string; firstYearPrice: number; additionalYearPrice: number; requiredYears: number } | null };
+  pricing: { customerAmount: number; customerCurrency: string; regularAmount?: number; discountAmount?: number; taxCollectionMode?: string; campaign?: { campaignId?: string; name: string; firstYearPrice: number; additionalYearPrice: number; requiredYears: number; pricingMode?: "AUTOMATIC"; yearlyPrices?: number[] } | null };
 };
 type RenewalItem = {
   domainName: string;
@@ -342,14 +342,14 @@ export function DomainSuggestionRows({ suggestions, selectedDomain, checkoutRead
           {smartBadges.includes("GREAT_ALTERNATIVE") && <Badge>Great alternative</Badge>}
           {suggestion.promotion && <Badge>Multi-year offer</Badge>}
         </div>
-        {suggestion.promotion && <p className="mt-1 text-xs text-muted-foreground">{suggestion.promotion.requiredYears}-year offer · Additional years {formatDomainAmount(suggestion.promotion.additionalYearPrice, suggestion.promotion.currency)} each</p>}
+        {suggestion.promotion && <p className="mt-1 text-xs text-muted-foreground">{suggestion.promotion.requiredYears}-year offer · {suggestion.promotion.pricingMode === "AUTOMATIC" ? `${formatDomainAmount(suggestion.promotion.bundleSubtotal, suggestion.promotion.currency)} upfront` : `Additional years ${formatDomainAmount(suggestion.promotion.additionalYearPrice, suggestion.promotion.currency)} each`}</p>}
         {suggestion.renewalPricing?.customerAmount != null && <p className="mt-1 text-xs text-muted-foreground">Renews at {formatDomainAmount(suggestion.renewalPricing.customerAmount, suggestion.renewalPricing.customerCurrency)} / year</p>}
         {suggestion.isPremium && suggestion.renewalPricingStatus === "LOADING" && <p className="mt-1 text-xs text-muted-foreground">Checking premium renewal price separately...</p>}
         {suggestion.isPremium && ["NOT_LOADED", "UNKNOWN"].includes(suggestion.renewalPricingStatus || "") && <p className="mt-1 text-xs text-muted-foreground">Premium renewal price is not available yet.</p>}
       </div>
       <div className="flex shrink-0 flex-col items-stretch gap-2 sm:min-w-52 sm:items-end">
         {(available || preview || suggestion.checkFailed) && (suggestion.discountedPrice != null || suggestion.pricing.customerAmount != null) && <div className="text-left sm:text-right">
-          {suggestion.promotion && suggestion.originalPrice != null && <span className="mr-2 text-sm text-muted-foreground line-through">{formatDomainAmount(suggestion.originalPrice, suggestion.promotion.currency)}</span>}
+          {suggestion.promotion && suggestion.promotion.pricingMode !== "AUTOMATIC" && suggestion.originalPrice != null && <span className="mr-2 text-sm text-muted-foreground line-through">{formatDomainAmount(suggestion.originalPrice, suggestion.promotion.currency)}</span>}
           <span className="font-semibold">{formatDomainAmount(suggestion.discountedPrice ?? suggestion.pricing.customerAmount, suggestion.promotion?.currency || suggestion.pricing.customerCurrency)}</span>
           <p className="text-xs text-muted-foreground">{suggestion.promotion ? "for the first year" : `/ ${suggestion.period} ${suggestion.period === 1 ? "year" : "years"}`}</p>
         </div>}
@@ -365,9 +365,12 @@ function DomainPrice({ suggestion }: { suggestion: SearchResult }) {
   const amount = suggestion.discountedPrice ?? suggestion.pricing.customerAmount;
   if (suggestion.liveVerified !== true || suggestion.status !== "AVAILABLE" || amount == null) return null;
   return <div>
-    {suggestion.promotion && suggestion.originalPrice != null && <span className="mr-2 text-sm text-muted-foreground line-through">{formatDomainAmount(suggestion.originalPrice, suggestion.promotion.currency)}</span>}
+    {suggestion.promotion && suggestion.promotion.pricingMode !== "AUTOMATIC" && suggestion.originalPrice != null && <span className="mr-2 text-sm text-muted-foreground line-through">{formatDomainAmount(suggestion.originalPrice, suggestion.promotion.currency)}</span>}
     <span className="text-xl font-semibold tracking-tight">{formatDomainAmount(amount, suggestion.promotion?.currency || suggestion.pricing.customerCurrency)}</span>
     <p className="mt-0.5 text-xs text-muted-foreground">{suggestion.promotion ? "First year offer" : `${suggestion.period}-year registration`}</p>
+    {suggestion.promotion?.pricingMode === "AUTOMATIC" && <p className="text-xs text-muted-foreground">
+      {formatDomainAmount(suggestion.promotion.bundleSubtotal, suggestion.promotion.currency)} upfront for {suggestion.promotion.requiredYears} years
+    </p>}
   </div>;
 }
 
@@ -745,7 +748,8 @@ export function SearchAndBuy({ token }: { token: string }) {
         method: "POST",
         body: JSON.stringify({
           domainName: selected.domainName,
-          period: usePromotion ? selected.promotion?.requiredYears || selected.period : selected.period,
+          period: usePromotion || selected.promotion?.pricingMode === "AUTOMATIC"
+            ? selected.promotion?.requiredYears || selected.period : selected.period,
           campaignId: usePromotion ? selected.promotion?.campaignId : undefined,
         }),
       });
@@ -765,6 +769,9 @@ export function SearchAndBuy({ token }: { token: string }) {
         };
         setResult(withoutPromotion);
         setSuggestions((current) => current.map((item) => item.domainName === selected.domainName ? withoutPromotion : item));
+        if (selected.promotion.pricingMode === "AUTOMATIC") {
+          setPurchaseToast({ title: "Offer unavailable", message: "Review the regular price for the same term before purchasing." });
+        }
       }
       setQuote(nextQuote);
       setPurchaseKey(createIdempotencyKey("domain-register"));
@@ -773,6 +780,28 @@ export function SearchAndBuy({ token }: { token: string }) {
       setError(cause instanceof Error ? cause.message : "Unable to create quote.");
     } finally {
       setPending(false);
+    }
+  };
+  const refreshAutomaticOffer = async (previous: Quote) => {
+    const request = (campaignId?: string) => domainApi<Quote>(token, "/v1/domain/quotes/registration", {
+      method: "POST",
+      body: JSON.stringify({ domainName: previous.domainName, period: previous.period, campaignId }),
+    });
+    try {
+      let refreshed: Quote;
+      try {
+        refreshed = await request(previous.pricing.campaign?.campaignId);
+      } catch (cause) {
+        if (!(cause instanceof DomainApiError) || !["DOMAIN_CAMPAIGN_MARGIN_GUARD", "DOMAIN_CAMPAIGN_UNAVAILABLE"].includes(cause.code)) throw cause;
+        refreshed = await request();
+      }
+      setQuote(refreshed);
+      setPurchaseKey(createIdempotencyKey("domain-register"));
+      setPurchaseToast({ title: "Review the new price", message: "Your price was refreshed. Review the new total before confirming purchase again." });
+    } catch (cause) {
+      setQuote(null);
+      setPurchaseKey("");
+      setPurchaseToast({ title: "Price unavailable", message: cause instanceof Error ? cause.message : "Select the domain again to get a new price." });
     }
   };
   const changeRegistrationPeriod = async (period: number) => {
@@ -791,7 +820,46 @@ export function SearchAndBuy({ token }: { token: string }) {
       setPending(false);
     }
   };
-  const purchase = async (event: FormEvent) => { event.preventDefault(); if (!quote || !purchaseKey) return; if (checkoutCatalogue.data?.capabilities?.requiresTrustee) { setPurchaseToast({ title: "Support confirmation required", message: "Please raise a support ticket so the exact local contact service total can be confirmed before purchase." }); return; } setError(""); setPurchaseToast(null); setPending(true); try { const currentWallet = await domainApi<Wallet>(token, "/v1/domain/wallet"); if (currentWallet.availableCredits < quote.pricing.customerAmount) { const shortfall = quote.pricing.customerAmount - currentWallet.availableCredits; setPurchaseToast({ title: "Insufficient credits", message: `Please add ${formatDomainAmount(shortfall, quote.pricing.customerCurrency)} more credits to purchase this domain.` }); return; } const contacts = ["Registrant", "Admin", "Tech", "Billing"].map((contactType) => ({ ...contact, contactType })); const value = await domainApi<DomainOrder>(token, "/v1/domain/purchases/registration", { method: "POST", headers: { "Idempotency-Key": purchaseKey }, body: JSON.stringify({ quoteId: quote.quoteId, contacts, tldAttributes: registrationAttributes, useTrusteeContact: false, dashboardSource: getDashboardSource() }) }); setOrder(value); } catch (cause) { const message = cause instanceof Error ? cause.message : "The domain purchase could not be completed."; const code = cause instanceof DomainApiError ? cause.code : ""; setPurchaseToast({ title: code === "INSUFFICIENT_DOMAIN_CREDITS" ? "Insufficient credits" : code === "DOMAIN_NAMESERVERS_NOT_CONFIGURED" ? "Domain purchase unavailable" : "Purchase could not be completed", message }); } finally { setPending(false); } };
+  const purchase = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!quote || !purchaseKey) return;
+    if (checkoutCatalogue.data?.capabilities?.requiresTrustee) {
+      setPurchaseToast({ title: "Support confirmation required", message: "Please raise a support ticket so the exact local contact service total can be confirmed before purchase." });
+      return;
+    }
+    setError("");
+    setPurchaseToast(null);
+    setPending(true);
+    try {
+      const currentWallet = await domainApi<Wallet>(token, "/v1/domain/wallet");
+      if (currentWallet.availableCredits < quote.pricing.customerAmount) {
+        const shortfall = quote.pricing.customerAmount - currentWallet.availableCredits;
+        setPurchaseToast({ title: "Insufficient credits", message: `Please add ${formatDomainAmount(shortfall, quote.pricing.customerCurrency)} more credits to purchase this domain.` });
+        return;
+      }
+      const contacts = ["Registrant", "Admin", "Tech", "Billing"].map((contactType) => ({ ...contact, contactType }));
+      const value = await domainApi<DomainOrder>(token, "/v1/domain/purchases/registration", {
+        method: "POST",
+        headers: { "Idempotency-Key": purchaseKey },
+        body: JSON.stringify({ quoteId: quote.quoteId, contacts, tldAttributes: registrationAttributes, useTrusteeContact: false, dashboardSource: getDashboardSource() }),
+      });
+      setOrder(value);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "The domain purchase could not be completed.";
+      const code = cause instanceof DomainApiError ? cause.code : "";
+      if (quote.pricing.campaign?.pricingMode === "AUTOMATIC" && [
+        "DOMAIN_QUOTE_EXPIRED", "DOMAIN_CAMPAIGN_REQUOTE_REQUIRED", "DOMAIN_CAMPAIGN_UNAVAILABLE",
+      ].includes(code)) {
+        await refreshAutomaticOffer(quote);
+        return;
+      }
+      const title = code === "INSUFFICIENT_DOMAIN_CREDITS" ? "Insufficient credits"
+        : code === "DOMAIN_NAMESERVERS_NOT_CONFIGURED" ? "Domain purchase unavailable" : "Purchase could not be completed";
+      setPurchaseToast({ title, message });
+    } finally {
+      setPending(false);
+    }
+  };
   const exactSuggestion = suggestions.find((item) => (item.badges || []).includes("EXACT_MATCH"));
   const alternativeSuggestion = suggestions.find((item) => item.domainName === alternativeDomain && isVerifiedAvailable(item));
   const compactSuggestions = suggestions.filter((item) => !(item.badges || []).includes("EXACT_MATCH") && item.domainName !== alternativeDomain);
@@ -815,7 +883,7 @@ export function SearchAndBuy({ token }: { token: string }) {
         </div>
       </Card>
     </section>}
-    {quote && result && !order && <Card id="domain-checkout-form"><CardHeader><CardTitle>Registration details</CardTitle><CardDescription>Complete the owner details for {quote.domainName}. You can change nameservers after purchase.</CardDescription></CardHeader><CardContent><form className="grid gap-4 sm:grid-cols-2" onSubmit={purchase}><RegistrationCheckoutFields catalogue={checkoutCatalogue.data} result={result} quote={quote} contact={contact} pending={pending} attributes={registrationAttributes} onContact={setContact} onAttributes={setRegistrationAttributes} onPeriod={(value) => void changeRegistrationPeriod(value)} />{checkoutCatalogue.error && <div className="sm:col-span-2"><ErrorState message="Some registration requirements could not be loaded. Please try again before purchasing." retry={checkoutCatalogue.reload} /></div>}<div className="rounded-md border bg-muted/30 p-4 sm:col-span-2">{quote.pricing.campaign && <div className="mb-3 space-y-1 text-sm"><div className="flex justify-between"><span>First year promotional price</span><span>{formatDomainAmount(quote.pricing.campaign.firstYearPrice, quote.pricing.customerCurrency)}</span></div><div className="flex justify-between"><span>Additional {quote.pricing.campaign.requiredYears - 1} years</span><span>{formatDomainAmount(quote.pricing.campaign.additionalYearPrice * (quote.pricing.campaign.requiredYears - 1), quote.pricing.customerCurrency)}</span></div></div>}<div className="flex flex-col justify-between gap-3 border-t pt-3 sm:flex-row sm:items-center"><div><p className="font-medium">Total: {formatDomainAmount(quote.pricing.customerAmount, quote.pricing.customerCurrency)}</p><p className="text-xs text-muted-foreground">{quote.period}-year term · Paid from SellersLogin credits · Price available until {formatDomainDate(quote.expiresAt)}</p></div><Button disabled={pending || checkoutCatalogue.loading || Boolean(checkoutCatalogue.error) || Boolean(checkoutCatalogue.data?.capabilities?.requiresTrustee)}>{pending || checkoutCatalogue.loading ? <LoaderCircle className="animate-spin" /> : <CreditCard />}Confirm Purchase</Button></div></div></form></CardContent></Card>}
+    {quote && result && !order && <Card id="domain-checkout-form"><CardHeader><CardTitle>Registration details</CardTitle><CardDescription>Complete the owner details for {quote.domainName}. You can change nameservers after purchase.</CardDescription></CardHeader><CardContent><form className="grid gap-4 sm:grid-cols-2" onSubmit={purchase}><RegistrationCheckoutFields catalogue={checkoutCatalogue.data} result={result} quote={quote} contact={contact} pending={pending} attributes={registrationAttributes} onContact={setContact} onAttributes={setRegistrationAttributes} onPeriod={(value) => void changeRegistrationPeriod(value)} />{checkoutCatalogue.error && <div className="sm:col-span-2"><ErrorState message="Some registration requirements could not be loaded. Please try again before purchasing." retry={checkoutCatalogue.reload} /></div>}<div className="rounded-md border bg-muted/30 p-4 sm:col-span-2">{quote.pricing.campaign && <div className="mb-3 space-y-1 text-sm">{quote.pricing.campaign.yearlyPrices ? quote.pricing.campaign.yearlyPrices.map((amount, index) => <div key={index} className="flex justify-between"><span>Year {index + 1}{index === 0 ? " promotional price" : ""}</span><span>{formatDomainAmount(amount, quote.pricing.customerCurrency)}</span></div>) : <><div className="flex justify-between"><span>First year promotional price</span><span>{formatDomainAmount(quote.pricing.campaign.firstYearPrice, quote.pricing.customerCurrency)}</span></div><div className="flex justify-between"><span>Additional {quote.pricing.campaign.requiredYears - 1} years</span><span>{formatDomainAmount(quote.pricing.campaign.additionalYearPrice * (quote.pricing.campaign.requiredYears - 1), quote.pricing.customerCurrency)}</span></div></>}</div>}<div className="flex flex-col justify-between gap-3 border-t pt-3 sm:flex-row sm:items-center"><div><p className="font-medium">Total: {formatDomainAmount(quote.pricing.customerAmount, quote.pricing.customerCurrency)}</p><p className="text-xs text-muted-foreground">{quote.period}-year term · Paid from SellersLogin credits · Price available until {formatDomainDate(quote.expiresAt)}</p></div><Button disabled={pending || checkoutCatalogue.loading || Boolean(checkoutCatalogue.error) || Boolean(checkoutCatalogue.data?.capabilities?.requiresTrustee)}>{pending || checkoutCatalogue.loading ? <LoaderCircle className="animate-spin" /> : <CreditCard />}Confirm Purchase</Button></div></div></form></CardContent></Card>}
     {order && <Card className="border-primary"><CardContent className="flex flex-col justify-between gap-4 py-6 sm:flex-row sm:items-center"><div className="flex items-start gap-3"><CheckCircle2 className="size-5 text-primary" /><div><p className="font-medium">{order.status === "COMPLETED" ? "Your domain purchase is complete" : "Your domain order is being processed"}</p><p className="mt-1 text-sm text-muted-foreground">Order reference: {order.orderId}</p>{result?.isDocumentRequired && <p className="mt-1 text-sm text-amber-700">Upload the requested verification files to complete the registration.</p>}</div></div><div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link href={`/orders/${encodeURIComponent(order.orderId)}`}>View Order</Link></Button>{result?.isDocumentRequired && <Button asChild><Link href="/documents">Upload Documents</Link></Button>}</div></CardContent></Card>}
   </div>;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AlertTriangle, ArrowLeft, ArrowRight, RefreshCcw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,7 @@ type PageResult<T> = { items: T[]; total: number; page: number; pages: number };
 type MarkupType = "FIXED_SOURCE" | "PERCENT" | "FIXED_CUSTOMER";
 type PricingSettings = { defaultMarkupType: MarkupType; defaultMarkupValue: number; taxCollectionMode: "WALLET_TOPUP"; taxRatePercent: number; lowBalanceThresholdUsd: number; updatedAt?: string };
 type PricingRule = { ruleId: string; name: string; tld: string; operation: "REGISTER" | "RENEW" | "TRANSFER" | "RESTORE"; markupType: MarkupType; markupValue: number; active: boolean; startsAt?: string | null; endsAt?: string | null };
-type DomainCampaign = { campaignId: string; name: string; tlds: string[]; firstYearPrice: number; requiredYears: number; additionalYearPrice: number; eligibility: "ALL" | "NEW_VENDOR"; perVendorLimit: number; maxRedemptions?: number | null; premiumEligible: boolean; allowLoss: boolean; maxLossPerOrder: number; active: boolean; startsAt: string; endsAt: string };
+type DomainCampaign = { campaignId: string; name: string; tlds: string[]; firstYearPrice: number; requiredYears: number; pricingMode?: "FIXED" | "AUTOMATIC"; additionalYearPrice?: number; eligibility: "ALL" | "NEW_VENDOR"; perVendorLimit: number; maxRedemptions?: number | null; premiumEligible: boolean; allowLoss: boolean; maxLossPerOrder: number; active: boolean; startsAt: string; endsAt: string };
 type PricingPolicy = { sourceCurrency: string; customerCurrency: string; exchangeRate: number | null; exchangeRateUpdatedAt: string | null; settings: PricingSettings; rules: PricingRule[]; campaigns: DomainCampaign[] };
 type PriceEntry = { period: number; providerAmount: number; providerCurrency: string; providerCostCustomerCurrency: number; markupAmount: number; customerAmount: number; customerCurrency: string; marginAmount: number; rule?: { name?: string } };
 type PriceType = "register" | "renew" | "transfer" | "restore";
@@ -184,53 +185,222 @@ function SpecialPricingRules({ token }: { token: string }) {
   </div>;
 }
 
+type OfferPreview = {
+  supportedPeriods: number[];
+  offers: Array<{ tld: string; total: number | null; savings?: number; currency?: string; reason?: string }>;
+};
+
+const offerPreviewMessage: Record<string, string> = {
+  CATALOGUE_MISSING: "This extension is missing from the active domain catalogue. Refresh the catalogue and check again.",
+  TERM_UNAVAILABLE: "This extension does not list the selected registration period. Choose a different period or remove the extension.",
+  PRICE_MISSING: "There is no registration price for this period in your DNA price group. Refresh the catalogue and check again.",
+  CONVERSION_UNAVAILABLE: "The registration price could not be converted to INR. Check the currency conversion status and try again.",
+  NO_SAFE_DISCOUNT: "The offer cannot give a saving and keep the required margin at the current price. Review the registration markup and offer margin settings.",
+};
+
+const campaignPath = "/v1/admin/domain/pricing/campaigns";
+const localDateInput = (value?: string) => {
+  if (!value) return "";
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
+
+const campaignPayload = (item: DomainCampaign) => ({
+  name: item.name, tlds: item.tlds, firstYearPrice: item.firstYearPrice, requiredYears: item.requiredYears,
+  ...(item.pricingMode === "AUTOMATIC" ? { pricingMode: item.pricingMode } : { additionalYearPrice: item.additionalYearPrice }),
+  eligibility: item.eligibility, perVendorLimit: item.perVendorLimit, maxRedemptions: item.maxRedemptions ?? null,
+  premiumEligible: item.premiumEligible, allowLoss: item.allowLoss, maxLossPerOrder: item.maxLossPerOrder,
+  active: item.active, startsAt: item.startsAt, endsAt: item.endsAt,
+});
+
+function AutomaticOfferForm({ token, item, onSaved, onCancel }: {
+  token: string;
+  item: DomainCampaign | null;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const [period, setPeriod] = useState(item?.requiredYears ?? 3);
+  const [preview, setPreview] = useState<OfferPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    const data = new FormData(event.currentTarget);
+    const tlds = [...new Set(String(data.get("tlds") || "").toLowerCase().split(",")
+      .map((value) => value.trim().replace(/^\./, "")).filter(Boolean))];
+    if (!tlds.length) { setError("Enter at least one domain extension."); return; }
+    const firstYearPrice = Number(data.get("firstYearPrice"));
+    const startsAt = data.get("startsAt") ? new Date(String(data.get("startsAt"))) : item ? new Date(item.startsAt) : new Date();
+    const endsAt = new Date(String(data.get("endsAt")));
+    if (!Number.isFinite(startsAt.getTime()) || !Number.isFinite(endsAt.getTime()) || startsAt >= endsAt) {
+      setError("Choose an end date after the start date."); return;
+    }
+    const priceInput = { tlds, requiredYears: period, firstYearPrice };
+    setBusy(true);
+    setError("");
+    try {
+      if (!preview || !canSave) {
+        setPreview(await domainApi<OfferPreview>(token, `${campaignPath}/preview`, {
+          method: "POST", body: JSON.stringify({ ...priceInput, campaignId: item?.campaignId }),
+        }));
+        return;
+      }
+      const customName = String(data.get("name") || "").trim();
+      const name = customName || `${period}-year offer · ${tlds.map((tld) => `.${tld}`).join(", ")}`.slice(0, 120);
+      await domainApi(token, item ? `${campaignPath}/${item.campaignId}` : campaignPath, {
+        method: item ? "PUT" : "POST",
+        body: JSON.stringify({
+          ...priceInput, name, pricingMode: "AUTOMATIC", startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(),
+          eligibility: data.get("eligibility"), perVendorLimit: Number(data.get("perVendorLimit")),
+          maxRedemptions: null, active: item?.active ?? true,
+        }),
+      });
+      onSaved();
+    } catch (cause) {
+      setPreview(null);
+      setError(cause instanceof Error ? cause.message : "The offer could not be prepared.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const periodSupported = preview?.supportedPeriods.includes(period) ?? true;
+  const canSave = periodSupported && !preview?.offers.some((offer) => offer.total == null);
+  const needsCatalogue = preview?.offers.some(({ reason }) => reason === "PRICE_MISSING" || reason === "CATALOGUE_MISSING");
+
+  return <Card>
+    <CardHeader>
+      <CardTitle>{item ? "Edit multi-year offer" : "Create a multi-year offer"}</CardTitle>
+      <CardDescription>The full term is paid upfront. SellersLogin calculates the later years for each extension.</CardDescription>
+    </CardHeader>
+    <CardContent>
+      <form onSubmit={submit} onChange={() => { setPreview(null); setError(""); }}>
+        <fieldset disabled={busy} className="grid gap-5 md:grid-cols-2">
+          <Field label="Offer name (optional)" help="Leave blank to generate a name from the extensions and purchase period.">
+            <Input name="name" maxLength={120} placeholder="India Business Launch" defaultValue={item?.name ?? ""} />
+          </Field>
+          <Field label="Domain extensions" help="Separate extensions with commas. Example: com, in.">
+            <Input name="tlds" placeholder="com, in" defaultValue={item?.tlds.join(", ") || ""} required />
+          </Field>
+          <Field label="First-year offer price" help="Amount in INR for year 1.">
+            <Input name="firstYearPrice" type="number" min="0" max="10000000" step="0.01" defaultValue={item?.firstYearPrice ?? 1} required />
+          </Field>
+          <Field label="Total purchase period" help={`${period} years total = year 1 + ${period - 1} later ${period === 2 ? "year" : "years"}.`}>
+            <select name="requiredYears" value={period} onChange={(event) => setPeriod(Number(event.target.value))} className={selectClass}>
+              {Array.from({ length: 9 }, (_, index) => index + 2).map((years) => <option
+                key={years} value={years} disabled={Boolean(preview && years !== period && !preview.supportedPeriods.includes(years))}
+              >{years} years</option>)}
+            </select>
+          </Field>
+          <div className="grid gap-5 md:col-span-2 md:grid-cols-2">
+            <Field label="Offer starts" help="Leave blank to start a new offer immediately.">
+              <Input name="startsAt" type="datetime-local" defaultValue={localDateInput(item?.startsAt)} />
+            </Field>
+            <Field label="Offer ends" help="Date and time in your browser's time zone.">
+              <Input name="endsAt" type="datetime-local" defaultValue={localDateInput(item?.endsAt)} required />
+            </Field>
+          </div>
+          <details className="md:col-span-2">
+            <summary className="cursor-pointer text-sm font-medium">Advanced settings</summary>
+            <div className="mt-4 grid gap-5 md:grid-cols-2">
+              <Field label="Who can use this offer" help="Choose all vendors or vendors with no completed domain orders.">
+                <select name="eligibility" defaultValue={item?.eligibility ?? "ALL"} className={selectClass}>
+                  <option value="ALL">All vendors</option><option value="NEW_VENDOR">New vendors only</option>
+                </select>
+              </Field>
+              <Field label="Uses allowed per vendor" help="Limit how often each vendor can claim this offer.">
+                <Input name="perVendorLimit" type="number" min="1" max="100" defaultValue={item?.perVendorLimit ?? 1} required />
+              </Field>
+            </div>
+          </details>
+          {error && <div className="md:col-span-2"><Feedback notice="" error={error} /></div>}
+          {preview && <div className="space-y-2 rounded-md border p-4 text-sm md:col-span-2" role="status">
+            <p className="font-medium">{canSave ? "Estimated upfront prices" : "This offer isn’t ready to save"}</p>
+            {!periodSupported && preview.supportedPeriods.length > 0 && <p>Try a period with prices for every selected extension: {preview.supportedPeriods.join(", ")} years.</p>}
+            {preview.offers.map((offer) => <p key={offer.tld}>
+              <span className="font-medium">.{offer.tld}</span> · {offer.total == null
+                ? offerPreviewMessage[offer.reason || ""] || "A price could not be calculated. Check this extension in Domain prices and try again."
+                : <>{formatDomainAmount(offer.total, offer.currency)} total · {formatDomainAmount(offer.savings, offer.currency)} savings</>}
+            </p>)}
+            {needsCatalogue && <Link href="/admin/operations/catalogue" target="_blank" rel="noopener noreferrer" className="inline-block underline">Open domain catalogue to refresh prices</Link>}
+          </div>}
+          <div className="flex flex-wrap gap-2 md:col-span-2">
+            <Button type="submit">{busy ? "Please wait..." : !preview ? "Preview offer" : !canSave ? "Check prices again" : item ? "Save offer" : "Create multi-year offer"}</Button>
+            {item && <Button type="button" variant="outline" onClick={onCancel}>Cancel edit</Button>}
+          </div>
+        </fieldset>
+      </form>
+    </CardContent>
+  </Card>;
+}
+
 function OffersAndDiscounts({ token }: { token: string }) {
   const requestConfirmation = useConfirmationDialog();
   const policy = useResource<PricingPolicy>(token, "/v1/admin/domain/pricing");
   const mutation = useMutation(token, policy.reload);
+  const [editing, setEditing] = useState<DomainCampaign | null>(null);
+  const [savedNotice, setSavedNotice] = useState("");
   if (policy.loading || policy.error) return <LoadState loading={policy.loading} error={policy.error} retry={policy.reload} />;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); const form = new FormData(event.currentTarget); const maximum = String(form.get("maxRedemptions") || "").trim();
-    void mutation.mutate("/v1/admin/domain/pricing/campaigns", "POST", { name: form.get("name"), tlds: String(form.get("tlds") || "").split(",").map((value) => value.trim()).filter(Boolean), firstYearPrice: Number(form.get("firstYearPrice")), requiredYears: Number(form.get("requiredYears")), additionalYearPrice: Number(form.get("additionalYearPrice")), eligibility: form.get("eligibility"), perVendorLimit: Number(form.get("perVendorLimit")), maxRedemptions: maximum ? Number(maximum) : null, premiumEligible: form.get("premiumEligible") === "on", allowLoss: form.get("allowLoss") === "on", maxLossPerOrder: Number(form.get("maxLossPerOrder") || 0), active: true, startsAt: new Date(String(form.get("startsAt"))).toISOString(), endsAt: new Date(String(form.get("endsAt"))).toISOString() }, "Multi-year offer created successfully.");
+
+  const toggle = (item: DomainCampaign) => {
+    setSavedNotice("");
+    void mutation.mutate(`${campaignPath}/${item.campaignId}`, "PUT", {
+      ...campaignPayload(item), active: !item.active,
+    }, `Offer ${item.active ? "disabled" : "enabled"} successfully.`);
   };
-  const toggle = (item: DomainCampaign) => void mutation.mutate(`/v1/admin/domain/pricing/campaigns/${item.campaignId}`, "PUT", { name: item.name, tlds: item.tlds, firstYearPrice: item.firstYearPrice, requiredYears: item.requiredYears, additionalYearPrice: item.additionalYearPrice, eligibility: item.eligibility, perVendorLimit: item.perVendorLimit, maxRedemptions: item.maxRedemptions || null, premiumEligible: item.premiumEligible, allowLoss: item.allowLoss, maxLossPerOrder: item.maxLossPerOrder, active: !item.active, startsAt: item.startsAt, endsAt: item.endsAt }, `Offer ${item.active ? "disabled" : "enabled"} successfully.`);
   const edit = (item: DomainCampaign) => {
-    const name = window.prompt("Offer name", item.name)?.trim(); if (!name) return;
-    const first = window.prompt("First-year price in INR", String(item.firstYearPrice)); if (first == null) return;
-    const later = window.prompt("Later-year price in INR", String(item.additionalYearPrice)); if (later == null) return;
-    const firstYearPrice = Number(first); const additionalYearPrice = Number(later);
+    if (item.pricingMode === "AUTOMATIC") { setEditing(item); return; }
+    const name = window.prompt("Offer name", item.name)?.trim();
+    if (!name) return;
+    const first = window.prompt("First-year price in INR", String(item.firstYearPrice));
+    if (first == null) return;
+    const later = window.prompt("Later-year price in INR", String(item.additionalYearPrice));
+    if (later == null) return;
+    const firstYearPrice = Number(first);
+    const additionalYearPrice = Number(later);
     if (![firstYearPrice, additionalYearPrice].every((value) => Number.isFinite(value) && value >= 0)) return;
-    void mutation.mutate(`/v1/admin/domain/pricing/campaigns/${item.campaignId}`, "PUT", { name, tlds: item.tlds, firstYearPrice, requiredYears: item.requiredYears, additionalYearPrice, eligibility: item.eligibility, perVendorLimit: item.perVendorLimit, maxRedemptions: item.maxRedemptions || null, premiumEligible: item.premiumEligible, allowLoss: item.allowLoss, maxLossPerOrder: item.maxLossPerOrder, active: item.active, startsAt: item.startsAt, endsAt: item.endsAt }, "Offer updated successfully.");
+    setSavedNotice("");
+    void mutation.mutate(`${campaignPath}/${item.campaignId}`, "PUT", {
+      ...campaignPayload(item), name, firstYearPrice, additionalYearPrice,
+    }, "Offer updated successfully.");
   };
   const remove = async (item: DomainCampaign) => {
-    if (!await requestConfirmation({ title: "Delete this offer?", description: `Permanently delete “${item.name}”? An offer that has already been used should be archived instead.`, confirmLabel: "Delete Offer", destructive: true })) return;
-    void mutation.mutate(`/v1/admin/domain/pricing/campaigns/${item.campaignId}`, "DELETE", null, "Offer deleted successfully.");
+    if (!await requestConfirmation({ title: "Delete this offer?", description: `Permanently delete “${item.name}”? Archive offers already used in orders.`, confirmLabel: "Delete Offer", destructive: true })) return;
+    setSavedNotice("");
+    void mutation.mutate(`${campaignPath}/${item.campaignId}`, "DELETE", null, "Offer deleted successfully.");
   };
   return <div className="space-y-6">
-    <PageHeading title="Offers & discounts" description="Create first-year discounts that require vendors to purchase multiple years together." onRefresh={policy.reload} />
-    <PageGuide title="How multi-year offers work" items={[
-      { label: "Set the first-year discount", detail: "Choose the attractive first-year amount shown to the vendor, for example ₹1." },
-      { label: "Require multiple years", detail: "The vendor receives the discount only when all required years are purchased and paid for together." },
-      { label: "Control who can use it", detail: "Limit the offer to new vendors, restrict uses per vendor, set a total use limit, and choose start and end dates." },
-      { label: "Protect SellersLogin from loss", detail: "By default an offer below provider cost is blocked. Controlled loss should be enabled only when you intentionally approve a maximum INR loss." },
-    ]} />
-    <Feedback notice={mutation.notice} error={mutation.error} />
-    <Card><CardHeader><CardTitle>Create a multi-year offer</CardTitle><CardDescription>Example: charge ₹1 for year one and ₹1,599 for each of the next two years in one 3-year purchase.</CardDescription></CardHeader><CardContent><form onSubmit={submit} className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-      <Field label="Offer name" help="An internal name for identifying the offer."><Input name="name" placeholder="Example: ₹1 .com offer" required /></Field>
-      <Field label="Eligible domain types" help="Enter domain endings without dots and separate them with commas. Example: com, in."><Input name="tlds" placeholder="com, in" required /></Field>
-      <Field label="First-year offer price" help="The INR price shown for the first year."><Input name="firstYearPrice" type="number" min="0" step="0.01" placeholder="Example: 1" required /></Field>
-      <Field label="Required purchase period" help="How many years the vendor must buy together."><Input name="requiredYears" type="number" min="2" max="10" defaultValue="3" required /></Field>
-      <Field label="Price for each later year" help="INR price for year two and every following year."><Input name="additionalYearPrice" type="number" min="0" step="0.01" placeholder="Example: 1599" required /></Field>
-      <Field label="Uses allowed per vendor" help="How many times one vendor can claim this offer."><Input name="perVendorLimit" type="number" min="1" defaultValue="1" required /></Field>
-      <Field label="Maximum total uses" help="Optional limit across all vendors. Leave blank for no total limit."><Input name="maxRedemptions" type="number" min="1" placeholder="Optional" /></Field>
-      <Field label="Who can use this offer" help="Make it available to everyone or only new vendors."><select name="eligibility" className={selectClass}><option value="ALL">All vendors</option><option value="NEW_VENDOR">New vendors only</option></select></Field>
-      <Field label="Offer starts" help="Date and time when vendors can start using it."><Input name="startsAt" type="datetime-local" required /></Field>
-      <Field label="Offer ends" help="Date and time after which the offer stops."><Input name="endsAt" type="datetime-local" required /></Field>
-      <Field label="Maximum allowed loss per order" help="Used only when loss is allowed. Enter the maximum INR loss."><Input name="maxLossPerOrder" type="number" min="0" step="0.01" defaultValue="0" required /></Field>
-      <div className="space-y-3 rounded-md border p-4 text-sm"><label className="flex items-start gap-2"><input name="premiumEligible" type="checkbox" className="mt-1" /><span><span className="block font-medium">Include premium domains</span><span className="text-xs text-muted-foreground">Allow this offer on expensive premium domains.</span></span></label><label className="flex items-start gap-2"><input name="allowLoss" type="checkbox" className="mt-1" /><span><span className="block font-medium">Allow a controlled loss</span><span className="text-xs text-muted-foreground">Permit the final price to be below provider cost, within the limit above.</span></span></label></div>
-      <div className="flex items-end"><Button className="w-full" disabled={mutation.pending}>{mutation.pending ? "Creating..." : "Create multi-year offer"}</Button></div>
-    </form></CardContent></Card>
-    <Card><CardHeader><CardTitle>Saved offers</CardTitle><CardDescription>Offer eligibility is checked when the price is prepared and again before purchase.</CardDescription></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-4xl text-sm"><thead><tr className="border-b text-left"><th className="pb-3">Offer</th><th className="pb-3">Domain types</th><th className="pb-3">Prices</th><th className="pb-3">Required period</th><th className="pb-3">Available dates</th><th className="pb-3 text-right">Actions</th></tr></thead><tbody>{policy.data?.campaigns.map((item) => <tr key={item.campaignId} className="border-b last:border-0"><td className="py-4 font-medium">{item.name}</td><td className="py-4">{item.tlds.map((tld) => `.${tld}`).join(", ")}</td><td className="py-4">{formatDomainAmount(item.firstYearPrice, "INR")} first year · {formatDomainAmount(item.additionalYearPrice, "INR")} later</td><td className="py-4">{item.requiredYears} years</td><td className="py-4 text-muted-foreground">{formatDomainDate(item.startsAt)} – {formatDomainDate(item.endsAt)}</td><td className="py-4"><div className="flex justify-end gap-2"><Button type="button" size="sm" variant="outline" onClick={() => edit(item)} disabled={mutation.pending}>Edit</Button><Button type="button" size="sm" variant="outline" onClick={() => toggle(item)} disabled={mutation.pending}>{item.active ? "Archive" : "Enable"}</Button><Button type="button" size="sm" variant="destructive" onClick={() => remove(item)} disabled={mutation.pending}>Delete</Button></div></td></tr>)}{!policy.data?.campaigns.length && <tr><td colSpan={6} className="py-12 text-center text-muted-foreground">No multi-year offers have been created.</td></tr>}</tbody></table></CardContent></Card>
+    <PageHeading title="Offers & discounts" description="Set a first-year price and preview the full multi-year offer." onRefresh={policy.reload} />
+    <Feedback notice={savedNotice || mutation.notice} error={mutation.error} />
+    <AutomaticOfferForm key={editing?.campaignId || "new"} token={token} item={editing} onCancel={() => setEditing(null)} onSaved={() => {
+      setSavedNotice(editing ? "Offer updated successfully." : "Multi-year offer created successfully.");
+      setEditing(null);
+      policy.reload();
+    }} />
+    <Card>
+      <CardHeader><CardTitle>Saved offers</CardTitle></CardHeader>
+      <CardContent className="overflow-x-auto">
+        <table className="w-full min-w-4xl text-sm">
+          <thead><tr className="border-b text-left"><th className="pb-3">Offer</th><th className="pb-3">Domain types</th><th className="pb-3">Prices</th><th className="pb-3">Required period</th><th className="pb-3">Available dates</th><th className="pb-3 text-right">Actions</th></tr></thead>
+          <tbody>
+            {policy.data?.campaigns.map((item) => <tr key={item.campaignId} className="border-b last:border-0">
+              <td className="py-4 font-medium">{item.name}</td>
+              <td className="py-4">{item.tlds.map((tld) => `.${tld}`).join(", ")}</td>
+              <td className="py-4">{formatDomainAmount(item.firstYearPrice, "INR")} first year · {item.pricingMode === "AUTOMATIC" ? "Later years calculated" : `${formatDomainAmount(item.additionalYearPrice, "INR")} later`}</td>
+              <td className="py-4">{item.requiredYears} years</td>
+              <td className="py-4 text-muted-foreground">{formatDomainDate(item.startsAt)} – {formatDomainDate(item.endsAt)}</td>
+              <td className="py-4"><div className="flex justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => edit(item)} disabled={mutation.pending}>Edit</Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => toggle(item)} disabled={mutation.pending}>{item.active ? "Archive" : "Enable"}</Button>
+                <Button type="button" size="sm" variant="destructive" onClick={() => remove(item)} disabled={mutation.pending}>Delete</Button>
+              </div></td>
+            </tr>)}
+            {!policy.data?.campaigns.length && <tr><td colSpan={6} className="py-12 text-center text-muted-foreground">No multi-year offers have been created.</td></tr>}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
   </div>;
 }
 
