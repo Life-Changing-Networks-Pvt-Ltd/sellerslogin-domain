@@ -194,6 +194,7 @@ const offerPreviewMessage: Record<string, string> = {
   CATALOGUE_MISSING: "This extension is missing from the active domain catalogue. Refresh the catalogue and check again.",
   TERM_UNAVAILABLE: "This extension does not list the selected registration period. Choose a different period or remove the extension.",
   PRICE_MISSING: "There is no registration price for this period in your DNA price group. Refresh the catalogue and check again.",
+  PRICE_GROUP_UNAVAILABLE: "DNA could not confirm your reseller price group. Check prices again in a moment.",
   CONVERSION_UNAVAILABLE: "The registration price could not be converted to INR. Check the currency conversion status and try again.",
   NO_SAFE_DISCOUNT: "The offer cannot give a saving and keep the required margin at the current price. Review the registration markup and offer margin settings.",
 };
