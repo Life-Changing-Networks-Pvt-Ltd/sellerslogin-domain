@@ -187,7 +187,7 @@ function SpecialPricingRules({ token }: { token: string }) {
 
 type OfferPreview = {
   supportedPeriods: number[];
-  offers: Array<{ tld: string; total: number | null; savings?: number; currency?: string; reason?: string }>;
+  offers: Array<{ tld: string; total: number | null; currency?: string; reason?: string }>;
 };
 
 const offerPreviewMessage: Record<string, string> = {
@@ -196,7 +196,7 @@ const offerPreviewMessage: Record<string, string> = {
   PRICE_MISSING: "There is no registration price for this period in your DNA price group. Refresh the catalogue and check again.",
   PRICE_GROUP_UNAVAILABLE: "DNA could not confirm your reseller price group. Check prices again in a moment.",
   CONVERSION_UNAVAILABLE: "The registration price could not be converted to INR. Check the currency conversion status and try again.",
-  NO_SAFE_DISCOUNT: "The offer cannot give a saving and keep the required margin at the current price. Review the registration markup and offer margin settings.",
+  NO_SAFE_DISCOUNT: "The current registration price cannot support this offer. Review the registration markup and first-year price.",
 };
 
 const campaignPath = "/v1/admin/domain/pricing/campaigns";
@@ -322,7 +322,7 @@ function AutomaticOfferForm({ token, item, onSaved, onCancel }: {
             {preview.offers.map((offer) => <p key={offer.tld}>
               <span className="font-medium">.{offer.tld}</span> · {offer.total == null
                 ? offerPreviewMessage[offer.reason || ""] || "A price could not be calculated. Check this extension in Domain prices and try again."
-                : <>{formatDomainAmount(offer.total, offer.currency)} total · {formatDomainAmount(offer.savings, offer.currency)} savings</>}
+                : <>{formatDomainAmount(offer.total, offer.currency)} total</>}
             </p>)}
             {needsCatalogue && <Link href="/admin/operations/catalogue" target="_blank" rel="noopener noreferrer" className="inline-block underline">Open domain catalogue to refresh prices</Link>}
           </div>}
