@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { VendorPageHeading, VendorWorkspacePreview } from "@/components/vendor-page-ui";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { domainApi } from "@/lib/domain-api";
+import { domainApi, domainApiBase } from "@/lib/domain-api";
+import { useModuleActivity } from "@/lib/use-module-activity";
 import { getDomainSessionRole, getVendorName, readDomainSession, writeDomainSession, type DomainSession } from "@/lib/domain-session";
 import { getDashboardCreditsUrl, getDashboardFallbackOrigin, readDashboardReturnOrigin } from "@/lib/dashboard-return";
 import { SuperAdminDashboard } from "./super-admin-dashboard";
@@ -105,6 +106,7 @@ function DomainDashboardContent() {
   useEffect(() => { if (authReady) window.localStorage.setItem("sellerslogin-domain-theme", darkMode ? "dark" : "light"); }, [authReady, darkMode]);
 
   const role = getDomainSessionRole(session);
+  useModuleActivity(authReady && role === "vendor" ? "domain" : "", session?.token, pathname, domainApiBase);
   useEffect(() => {
     if (authReady && session && role !== "admin" && role !== "superadmin" && pathname.startsWith("/admin")) {
       router.replace("/");
